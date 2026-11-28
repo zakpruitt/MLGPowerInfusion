@@ -309,7 +309,7 @@ end
 
 -- In combat the game hides PI from addons (the read fails or says it is off), so the player's own PI cast
 -- is the signal there. Clients without aura sounds get the whole track from here.
-local hadPI, lastGain, lastRead, castsHidden, castOnOther = false, 0, nil, false, false
+local hadPI, lastGain, lastRead, castsHidden, castOnSelf = false, 0, nil, false, false
 
 local function ReadPowerInfusion()
     local ok, has, age = pcall(function()
@@ -355,12 +355,11 @@ local function IsPowerInfusion(spellID)
     end)
 end
 
--- The sent target is only a name, and with an enemy targeted it names the enemy while PI lands on the
--- player. A name matching one of these units is judged by whether the player can buff it; any other
--- name that is not the player's own came from a unit that is not checked here (a party or raid token,
--- say), which can only be an ally.
-local CAST_UNITS = { "target", "focus", "mouseover" }
-
+-- The sent target is only a name, and it can be hidden in combat or name the enemy the player has targeted
+-- while a macro or raid frame aims PI at an ally, so it can't be trusted to prove a cast went elsewhere.
+-- The cast only counts as aimed at the player when it names the player or names nobody (nothing else to
+-- land on). Anything else plays nothing, so a PI on an ally never sounds; a self-cast with an enemy
+-- targeted then gets only the part Blizzard's aura sound plays.
 local function UnitHasName(unit, name)
     if not UnitExists(unit) then return false end
     -- The second return is the surname on Forever and the realm on retail.
@@ -372,18 +371,14 @@ end
 local function OnSpellcastSent(target, spellID)
     local ok, isPI = IsPowerInfusion(spellID)
     if not (ok and isPI) then return end
-    local nameOk, other = pcall(function()
+    local nameOk, mine = pcall(function()
         if issecretvalue and issecretvalue(target) then error("secret") end
-        if not target or target == "" then return false end
-        for _, unit in ipairs(CAST_UNITS) do
-            if UnitHasName(unit, target) then
-                return UnitCanAssist("player", unit) and not UnitIsUnit(unit, "player")
-            end
-        end
-        return not UnitHasName("player", target)
+        if not target or target == "" then return true end
+        return UnitHasName("player", target)
     end)
-    castOnOther = nameOk and other == true
-    Debug("PI cast sent at " .. (nameOk and (castOnOther and "an ally" or "you") or "a hidden target"))
+    castOnSelf = nameOk and mine == true
+    Debug("PI cast sent at " .. (nameOk and (castOnSelf and "you" or target) or "a hidden target")
+        .. (castOnSelf and "" or ", so the addon stays quiet"))
 end
 
 local function OnSpellcast(spellID)
@@ -395,14 +390,14 @@ local function OnSpellcast(spellID)
     end
     castsHidden = false
     if not isPI or not db.enabled then return end
-    Debug("saw your PI cast" .. (castOnOther and " (on an ally)" or ""))
-    local onOther = castOnOther
-    castOnOther = false
+    Debug("saw your PI cast" .. (castOnSelf and " (on you)" or ""))
+    local onSelf = castOnSelf
+    castOnSelf = false
     C_Timer.After(CAST_SETTLE, function()
         local readable, has = ReadPowerInfusion()
         if readable and has then
             CheckPowerInfusion()
-        elseif InCombatLockdown() and not onOther then
+        elseif InCombatLockdown() and onSelf then
             OnPowerInfusion("cast", CAST_SETTLE)
         end
     end)
